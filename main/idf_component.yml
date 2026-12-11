@@ -1,0 +1,5 @@
+## Managed components (pulled automatically by the IDF component manager).
+## The image flashed on this board is built with ESP-IDF 6.1. 5.5 still matches.
+dependencies:
+  idf: ">=5.5"
+  espressif/esp_tinyusb: "~2.2.1"

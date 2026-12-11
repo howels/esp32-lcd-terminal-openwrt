@@ -1,0 +1,17 @@
+.pio/
+managed_components/
+sdkconfig
+sdkconfig.old
+sdkconfig.makerfabs_s3_parallel_tft35
+sdkconfig.*.old
+build/
+.vscode/
+.DS_Store
+data/
+# tools/hosttest/render.sh output
+screen.png
+screen.ppm
+__pycache__/
+# tools/mkrelease.sh output — attach to a GitHub release, do not commit
+release/
+pix/
