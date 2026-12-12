@@ -1,7 +1,22 @@
+# The panel and the host link depend on the chip. ESP32-S3 is the
+# JC4832W535 (QSPI AXS15231B, native USB CDC). ESP32 is the LCDWiki
+# E32R35T (SPI ST7796, CH340 on UART0).
+set(board_srcs)
+set(board_req)
+if(IDF_TARGET STREQUAL "esp32s3")
+    set(board_srcs "lcd.cpp" "io/usb_cdc.c")
+    set(board_req axs15231b)
+elseif(IDF_TARGET STREQUAL "esp32")
+    set(board_srcs "lcd_st7796.cpp" "io/uart_host.c")
+    set(board_req st7796)
+else()
+    message(FATAL_ERROR "esp32_terminal supports esp32s3 and esp32, not ${IDF_TARGET}")
+endif()
+
 idf_component_register(
     SRCS
         "main.c"
-        "lcd.cpp"
+        ${board_srcs}
         "term/term_screen.c"
         "term/vt_parser.c"
         "term/vt_modes.c"
@@ -14,10 +29,9 @@ idf_component_register(
         "ui/touch.c"
         "ui/kbd.c"
         "ui/status.c"
-        "io/usb_cdc.c"
     INCLUDE_DIRS "." "term" "ui" "io"
-    REQUIRES axs15231b
-    PRIV_REQUIRES driver esp_timer esp_lcd esp_driver_ledc esp_driver_spi esp_driver_gpio esp_driver_i2c
+    REQUIRES ${board_req}
+    PRIV_REQUIRES driver esp_timer esp_lcd esp_driver_ledc esp_driver_spi esp_driver_gpio esp_driver_i2c esp_driver_uart
 )
 # esp_tinyusb is deliberately absent from PRIV_REQUIRES: the component manager
 # auto-injects idf_component.yml dependencies into this component's requirements.

@@ -1,31 +1,17 @@
-# JC4832W535 — ESP32-S3, 16 MB quad flash, 8 MB octal PSRAM (N16R8)
+# Default target is the JC4832W535 (ESP32-S3). Chip options for that board
+# live in sdkconfig.defaults.esp32s3. The 3.5 inch ESP32-32E board is
+# sdkconfig.defaults.esp32, built in its own directory so this sdkconfig
+# stays on the S3:
+#   idf.py -B build-e32r35t -DSDKCONFIG=build-e32r35t/sdkconfig set-target esp32
 CONFIG_IDF_TARGET="esp32s3"
-
-CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
-CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
-CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
-CONFIG_PARTITION_TABLE_CUSTOM=y
-CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
-
-CONFIG_SPIRAM=y
-CONFIG_SPIRAM_MODE_OCT=y
-CONFIG_SPIRAM_SPEED_80M=y
-CONFIG_SPIRAM_USE_MALLOC=y
-CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=16384
-CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=65536
 
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
 CONFIG_COMPILER_OPTIMIZATION_PERF=y
 CONFIG_FREERTOS_HZ=1000
 
-# Logs on UART0 (GPIO 43/44, header P1). The USB-C socket is the terminal.
+# Console UART. On the S3 that is header P1 (GPIO 43/44), not the USB
+# terminal. On the ESP32-32E it is the Type-C CH340; uart_host.c reuses
+# that port as the terminal. 115200 is the IDF default baud.
 CONFIG_ESP_CONSOLE_UART_DEFAULT=y
-
-CONFIG_TINYUSB_CDC_ENABLED=y
-CONFIG_TINYUSB_CDC_COUNT=1
-CONFIG_TINYUSB_CDC_RX_BUFSIZE=4096
-CONFIG_TINYUSB_CDC_TX_BUFSIZE=2048
-# Must not exceed CONFIG_TINYUSB_CDC_RX_BUFSIZE or the receive path is rejected.
-CONFIG_TINYUSB_CDC_EP_BUFSIZE=512
 
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192

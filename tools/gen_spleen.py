@@ -104,6 +104,19 @@ def pack(cell, fw):
     return bytes(out)
 
 
+def heavy_bar(fw, fh):
+    """U+2501. Spleen's heavy rule is two pixels taller than the light
+    rule, so a meter cannot separate used from unused. Draw a full-width
+    bar half the cell high, centred, so adjacent cells join."""
+    cell = [[0] * fw for _ in range(fh)]
+    thick = fh // 2
+    y0 = (fh - thick) // 2
+    for y in range(y0, y0 + thick):
+        for x in range(fw):
+            cell[y][x] = 1
+    return cell
+
+
 def hollow_box(fw, fh):
     cell = [[0] * fw for _ in range(fh)]
     inset = 1 if fw < 12 else 2
@@ -175,7 +188,10 @@ def main():
         right_ink = 0
         checked = 0
         for cp in sorted(glyphs):
-            cell = place(fw, fh, ascent, glyphs[cp])
+            if cp == 0x2501:
+                cell = heavy_bar(fw, fh)
+            else:
+                cell = place(fw, fh, ascent, glyphs[cp])
             if cp in (65, 72, 77, 32):  # A H M space
                 if any(row[-1] for row in cell):
                     right_ink += 1

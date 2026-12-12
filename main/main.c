@@ -1,13 +1,13 @@
-// main.c — ESP32-S3 serial terminal for a headless Linux host.
+// main.c — serial terminal for a headless Linux host.
 //
-// The JC4832W535 has one USB-C socket, wired to the ESP32-S3 USB PHY. This
-// firmware presents that socket as a CDC-ACM device. Bytes the host writes
-// to /dev/ttyACM0 are drawn on the panel. IDF logs stay on UART0 (GPIO 43/44,
-// header P1), so they do not join the terminal stream.
+// Two boards share this file. The JC4832W535 (ESP32-S3) presents its USB-C
+// socket as a CDC-ACM device, and IDF logs stay on UART0 (GPIO 43/44, header
+// P1). The LCDWiki ESP32-32E module has no USB device controller: Type-C is
+// a CH340 on UART0, and that UART is the terminal.
 //
-// Boot order matters: USB first, because host enumeration timeouts are the
-// tightest constraint in the sequence. Panel init then waits through the
-// AXS15231B sleep-out delay.
+// Boot order matters: the host link first, because USB enumeration timeouts
+// are the tightest constraint on the S3. Panel init then waits through the
+// controller's sleep-out delay.
 #include <stdio.h>
 #include <string.h>
 
@@ -47,7 +47,7 @@ static void splash_draw(void)
     char line[128];
 
     splash_print("\033[2J\033[H");
-    splash_print("\033[1;36mESP32-S3 Serial Terminal\033[0m\r\n");
+    splash_print("\033[1;36m" BOARD_TITLE "\033[0m\r\n");
     snprintf(line, sizeof(line), "%dx%d, 6x13 fixed font\r\n\r\n", TERM_COLS, TERM_ROWS);
     splash_print(line);
 
@@ -63,10 +63,17 @@ static void splash_draw(void)
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024));
     splash_print(line);
 
+#if BOARD_HAS_USB_DEVICE
     splash_print("USB-C is /dev/ttyACM0. To follow the kernel log:\r\n\r\n");
     splash_print("  \033[33msudo dmesg -w | sudo tee /dev/ttyACM0 >/dev/null\033[0m\r\n\r\n");
     splash_print("or a login shell:\r\n\r\n");
     splash_print("  \033[33msudo systemctl enable --now serial-getty@ttyACM0.service\033[0m\r\n\r\n");
+#else
+    splash_print("Type-C is /dev/ttyUSB0 (CH340). Kernel log:\r\n\r\n");
+    splash_print("  \033[33msudo dmesg -w | sudo tee /dev/ttyUSB0 >/dev/null\033[0m\r\n\r\n");
+    splash_print("or a login shell:\r\n\r\n");
+    splash_print("  \033[33msudo systemctl enable --now serial-getty@ttyUSB0.service\033[0m\r\n\r\n");
+#endif
     splash_print("Tap the screen for the keyboard. The 1x key cycles size.\r\n\r\n");
     splash_print("\033[2mWaiting for the host...\033[0m");
 }
@@ -203,7 +210,7 @@ static void disp_task(void *arg)
 
 void app_main(void)
 {
-    ESP_LOGI(TAG, "ESP32-S3 serial terminal starting");
+    ESP_LOGI(TAG, "%s starting", BOARD_TITLE);
 
     bool diagnostic = boot_button_held();
 
@@ -240,4 +247,8 @@ void app_main(void)
     ESP_LOGI(TAG, "running; free internal %u, free PSRAM %u",
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+#if !BOARD_HAS_USB_DEVICE
+    // UART0 is the terminal. Later log lines would appear in the getty.
+    esp_log_level_set("*", ESP_LOG_ERROR);
+#endif
 }

@@ -1,8 +1,9 @@
-// lcd.h — JC4832W535 AXS15231B QSPI panel, C API.
+// lcd.h — panel C API. Callers pass landscape 480x320 rectangles.
 //
-// The panel's QSPI path does not honour a row window. lcd.cpp therefore keeps
-// a full 320x480 framebuffer in PSRAM and sends that whole frame when a batch
-// ends. Callers still pass landscape 480x320 rectangles.
+// The JC4832W535 QSPI path does not honour a row window. lcd.cpp therefore
+// keeps a full 320x480 framebuffer in PSRAM and sends that whole frame when
+// a batch ends. The ESP32-32E ST7796 does honour a window, and that module
+// has no PSRAM, so lcd_st7796.cpp draws each rectangle directly.
 //
 // THREADING INVARIANT: only the `disp` task may call into this module.
 // Rendering, touch polling and keyboard drawing all live in `disp`. Do not
@@ -45,10 +46,10 @@ uint8_t     lcd_touch_get_offset_rotation(void);
 // and the QSPI transfer sends the bytes in memory order. Use lcd_rgb565() /
 // lcd_rgb() rather than a raw 0xF800 literal.
 //
-// Both push calls copy into the PSRAM framebuffer and return. The caller's
-// buffer does not have to stay live, and it does not have to be DMA-capable.
-// lcd_raw_start/lcd_raw_end hold the flush until the batch closes. The panel
-// then receives the whole frame.
+// After either push returns, the caller may reuse the buffer. The S3 path
+// has copied it into the framebuffer. The ESP32-32E path has finished the
+// SPI DMA that was reading it. lcd_raw_start/lcd_raw_end hold the S3 flush
+// until the batch closes.
 void lcd_raw_fill(uint16_t color);
 
 void lcd_raw_start(void);

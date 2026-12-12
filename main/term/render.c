@@ -27,8 +27,10 @@ static const char *TAG = "render";
 static term_cell_t s_shadow[TERM_ROWS][TERM_COLS];
 static term_cell_t s_scratch[TERM_COLS];
 
-// One row strip. lcd_raw_push copies it into the framebuffer before returning,
-// so the strip does not have to stay live across the QSPI transfer.
+// One row strip. On the S3, lcd_raw_push copies it into the framebuffer
+// before returning. On the ESP32-32E the SPI DMA reads it directly, so the
+// allocation has to be byte-addressable DRAM. MALLOC_CAP_INTERNAL alone can
+// return the ESP32's instruction RAM, and a 16-bit store there is a fault.
 static uint16_t *s_strip;
 
 static int  s_face = 1;
@@ -185,7 +187,7 @@ static void update_viewport(int cx, int cy)
 
 esp_err_t render_init(void)
 {
-    s_strip = (uint16_t *)heap_caps_malloc(STRIP_BYTES, MALLOC_CAP_INTERNAL);
+    s_strip = (uint16_t *)heap_caps_malloc(STRIP_BYTES, MALLOC_CAP_DMA);
     if (s_strip == NULL) {
         ESP_LOGE(TAG, "no internal RAM for row strip (%d bytes)", (int)STRIP_BYTES);
         return ESP_ERR_NO_MEM;
@@ -292,13 +294,11 @@ bool render_frame(void)
 
     update_viewport(cx, cy);
 
-    // A newline on a full screen scrolls every row and then parks the cursor
-    // back at column 0 of the last row. The cell diff can miss that: the
-    // cursor cell is unchanged, so the rows that shifted are never pushed
-    // and the new line stays on the bottom of the old frame. Any generation
-    // change repaints the whole grid. The panel flush is already full-frame.
-    if (gen != s_last_generation) render_invalidate_all();
-
+    // A host write bumps the generation and falls through to the cell diff.
+    // Scroll rotates row pointers and blanks the lines that entered; the
+    // shadow still holds the cells on the glass, so those rows differ and
+    // are the ones sent. The S3 flushes its whole frame anyway, because
+    // that controller has no row window. The ST7796 sends only these rows.
     if (s_view_top != s_last_view_top || s_view_left != s_last_view_left ||
         s_face != s_last_face || s_kbd_visible != s_last_kbd ||
         reverse_video != s_last_reverse_video) {

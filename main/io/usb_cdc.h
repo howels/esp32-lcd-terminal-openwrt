@@ -1,5 +1,7 @@
-// usb_cdc.h — the terminal link: a USB CDC-ACM device on the ESP32-S3 USB PHY.
-// On a Linux host this appears as /dev/ttyACM0. IDF logs stay on UART0.
+// usb_cdc.h — the terminal link.
+// On the ESP32-S3 this is a USB CDC-ACM device (/dev/ttyACM0) and IDF logs
+// stay on UART0. On the ESP32-32E, uart_host.c implements the same calls on
+// UART0, which the CH340 presents to Linux as /dev/ttyUSB0.
 #pragma once
 
 #include <stdbool.h>

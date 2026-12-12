@@ -1,0 +1,9 @@
+.git
+.pio
+build
+build-*
+managed_components
+release
+pix
+**/__pycache__
+**/*.pyc

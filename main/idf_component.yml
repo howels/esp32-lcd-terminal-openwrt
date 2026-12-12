@@ -2,4 +2,9 @@
 ## The image flashed on this board is built with ESP-IDF 6.1. 5.5 still matches.
 dependencies:
   idf: ">=5.5"
-  espressif/esp_tinyusb: "~2.2.1"
+  # Native USB CDC exists on the ESP32-S3 only. The ESP32-32E target has no
+  # USB device controller; its host link is the CH340 on UART0.
+  espressif/esp_tinyusb:
+    version: "~2.2.1"
+    rules:
+      - if: "target == esp32s3"

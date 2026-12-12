@@ -65,17 +65,31 @@ void status_tick(void)
     } else {
         switch (usb_cdc_link_state()) {
         case USB_LINK_OPEN:
+#if BOARD_HAS_USB_DEVICE
             snprintf(left, sizeof(left), "USB open   %dx%d  xterm-256color",
                      TERM_COLS, TERM_ROWS);
+#else
+            snprintf(left, sizeof(left), "UART open  %dx%d  xterm-256color",
+                     TERM_COLS, TERM_ROWS);
+#endif
             dot = C_OPEN;
             break;
         case USB_LINK_MOUNTED:
+#if BOARD_HAS_USB_DEVICE
             snprintf(left, sizeof(left), "USB idle   %dx%d  no getty attached",
                      TERM_COLS, TERM_ROWS);
+#else
+            snprintf(left, sizeof(left), "UART idle  %dx%d  waiting for host",
+                     TERM_COLS, TERM_ROWS);
+#endif
             dot = C_IDLE;
             break;
         default:
+#if BOARD_HAS_USB_DEVICE
             snprintf(left, sizeof(left), "USB detached          waiting for host");
+#else
+            snprintf(left, sizeof(left), "UART down             waiting for host");
+#endif
             dot = C_GONE;
             break;
         }
