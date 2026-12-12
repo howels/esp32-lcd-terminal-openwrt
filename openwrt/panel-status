@@ -1,0 +1,612 @@
+#!/bin/sh
+# Paint this OpenWrt unit's status on the JC4832W535 USB terminal.
+#
+# The panel enumerates as a CDC-ACM tty. This process waits for the
+# USB product string, selects the Spleen 16x32 face, and repaints the
+# unit. The 480x312 grid is 30 columns by 9 rows, drawn as a framed
+# TUI: a rounded rule, CPU, memory and disk bars, the load averages,
+# a split, two interface rows, then receive, transmit and conntrack
+# on the bottom rule. Bars are U+2501 and U+2500 from the Spleen
+# box-drawing block. It holds the tty open. Do not run getty on the
+# same device.
+#
+#   scp openwrt/panel-status root@openwrt:/usr/sbin/panel-status
+#   scp openwrt/panel-status.init root@openwrt:/etc/init.d/panel-status
+#   ssh root@openwrt 'chmod 755 /usr/sbin/panel-status /etc/init.d/panel-status
+#     && /etc/init.d/panel-status enable && /etc/init.d/panel-status start'
+#
+# panel-status -n writes one frame to stdout and exits. PANEL_DEV, when
+# set, is the tty to open instead of the USB product match.
+
+INTERVAL=10
+# Spleen 16x32. 480/16 = 30 columns, 312/32 = 9 rows.
+COLS=30
+# Two rows sit under the split. A spare one shows temperature.
+IFACE_MAX=2
+# Meter colours follow the Glances thresholds: 50 careful, 70 warning,
+# 90 critical. Bright SGR, so the 16x32 glyphs stay readable.
+
+# A row is several coloured fields. COL is the next column.
+begin_line() { COL=0; }
+
+# $3 is the column width when $2 is not ASCII. ${#text} counts bytes.
+seg() {
+	local sgr=$1
+	local text=$2
+	local cols=$3
+	if [ -n "$sgr" ]; then
+		printf '\033[%sm%s\033[0m' "$sgr" "$text" >&3
+	else
+		printf '%s' "$text" >&3
+	fi
+	if [ -n "$cols" ]; then
+		COL=$((COL + cols))
+	else
+		COL=$((COL + ${#text}))
+	fi
+}
+
+reps() {
+	awk -v c="$1" -v n="$2" 'BEGIN { for (i = 0; i < n; i++) printf "%s", c }'
+}
+
+gap_to() {
+	local n=$(($1 - COL))
+	if [ "$n" -gt 0 ]; then
+		printf '%*s' "$n" '' >&3
+		COL=$((COL + n))
+	fi
+}
+
+end_line() {
+	printf '\033[K\n' >&3
+}
+
+uptime_text() {
+	local s d h m
+	s=$(awk '{ printf "%d", $1 }' /proc/uptime)
+	d=$((s / 86400))
+	h=$(((s % 86400) / 3600))
+	m=$(((s % 3600) / 60))
+	if [ "$d" -gt 0 ]; then
+		printf '%dd %dh' "$d" "$h"
+	else
+		printf '%dh %dm' "$h" "$m"
+	fi
+}
+
+# Glances ok / careful / warning / critical, as bright green / blue /
+# magenta / red.
+level_colour() {
+	if [ "$1" -ge 90 ]; then
+		printf '1;91'
+	elif [ "$1" -ge 70 ]; then
+		printf '95'
+	elif [ "$1" -ge 50 ]; then
+		printf '94'
+	else
+		printf '92'
+	fi
+}
+
+bar_str() {
+	local pct=$1
+	local width=$2
+	local fill
+	[ "$width" -lt 1 ] && return 0
+	fill=$((pct * width / 100))
+	awk -v f="$fill" -v w="$width" 'BEGIN {
+		for (i = 0; i < f; i++) printf "━"
+		for (i = f; i < w; i++) printf "─"
+	}'
+}
+
+# Label in white, percent and bar in the threshold colour, optional size
+# in cyan at the right edge.
+meter_row() {
+	local label=$1
+	local pct=$2
+	local suffix=$3
+	local colour pct_s bar_w
+	[ "$pct" -lt 0 ] && pct=0
+	[ "$pct" -gt 100 ] && pct=100
+	colour=$(level_colour "$pct")
+	pct_s=$(printf '%3d%%' "$pct")
+	begin_line
+	seg 2 "│" 1
+	seg 37 "$label"
+	gap_to 5
+	if [ -n "$suffix" ]; then
+		[ "${#suffix}" -gt 8 ] && suffix=$(printf '%s' "$suffix" | awk '{ printf "%s", substr($0, length($0) - 7, 8) }')
+		bar_w=$((COLS - 6 - 1 - ${#suffix} - 1 - 4))
+		[ "$bar_w" -lt 1 ] && bar_w=1
+		seg "$colour" "$(bar_str "$pct" "$bar_w")" "$bar_w"
+		gap_to $((COLS - 5 - 1 - ${#suffix}))
+		seg 36 "$suffix"
+	else
+		bar_w=$((COLS - 5 - 1 - 4))
+		seg "$colour" "$(bar_str "$pct" "$bar_w")" "$bar_w"
+	fi
+	gap_to $((COLS - 5))
+	seg "$colour" "$pct_s"
+	seg 2 "│" 1
+	end_line
+}
+
+header_row() {
+	local host=$1
+	local ver=$2
+	local up=$3
+	# ╭─  title  ─…─  uptime  ─╮   (one space before the uptime)
+	local room=$((COLS - 2 - 1 - 1 - ${#up} - 2))
+	if [ -n "$ver" ] && [ $((${#host} + 1 + ${#ver})) -gt "$room" ]; then
+		ver=
+	fi
+	if [ "${#host}" -gt "$room" ]; then
+		host=$(printf '%s' "$host" | awk -v n="$room" '{ printf "%s", substr($0, 1, n) }')
+	fi
+	begin_line
+	seg 2 "╭─" 2
+	seg '1;37' "$host"
+	if [ -n "$ver" ]; then
+		seg 36 " $ver"
+	fi
+	room=$((COLS - COL - 1 - ${#up} - 2))
+	[ "$room" -lt 1 ] && room=1
+	seg 2 "$(reps "─" "$room")" "$room"
+	seg '' " "
+	seg '1;36' "$up"
+	seg 2 "─╮" 2
+	end_line
+}
+
+rule_row() {
+	begin_line
+	seg 2 "├" 1
+	seg 2 "$(reps "─" $((COLS - 2)))" $((COLS - 2))
+	seg 2 "┤" 1
+	end_line
+}
+
+empty_row() {
+	begin_line
+	seg 2 "│" 1
+	gap_to $((COLS - 1))
+	seg 2 "│" 1
+	end_line
+}
+
+load_colour() {
+	local l1=$1
+	local ncpu=$2
+	if [ "$l1" -ge $((500 * ncpu)) ]; then
+		printf '1;91'
+	elif [ "$l1" -ge $((100 * ncpu)) ]; then
+		printf '95'
+	elif [ "$l1" -ge $((70 * ncpu)) ]; then
+		printf '94'
+	else
+		printf '92'
+	fi
+}
+
+# $1 $2 $3 are the 1, 5 and 15 minute averages. $4 $5 $6 are their colours.
+load_row() {
+	begin_line
+	seg 2 "│" 1
+	gap_to 2
+	seg 2 "1m"
+	seg "$4" " $1"
+	gap_to 11
+	seg 2 "5m"
+	seg "$5" " $2"
+	gap_to 20
+	seg 2 "15m"
+	seg "$6" " $3"
+	gap_to $((COLS - 1))
+	seg 2 "│" 1
+	end_line
+}
+
+# $1 name colour, $2 name, $3 value colour, $4 value, $5 proto.
+iface_row() {
+	local name=$2
+	local value=$4
+	local proto=$5
+	local room
+	[ "${#name}" -gt 5 ] && name=$(printf '%s' "$name" | awk '{ printf "%s", substr($0, 1, 5) }')
+	room=$((COLS - 6))
+	if [ -n "$proto" ]; then
+		room=$((room - 1 - ${#proto}))
+	fi
+	[ "$room" -lt 1 ] && room=1
+	if [ "${#value}" -gt "$room" ]; then
+		value=$(printf '%s' "$value" | awk -v n="$room" '{ printf "%s", substr($0, 1, n) }')
+	fi
+	begin_line
+	seg 2 "│" 1
+	seg "$1" "$name"
+	gap_to 6
+	seg "$3" "$value"
+	if [ -n "$proto" ]; then
+		gap_to $((COLS - 1 - ${#proto}))
+		seg 2 "$proto"
+	fi
+	gap_to $((COLS - 1))
+	seg 2 "│" 1
+	end_line
+}
+
+kv_row() {
+	begin_line
+	seg 2 "│" 1
+	seg "$1" "$2"
+	gap_to 6
+	seg "$3" "$4"
+	gap_to $((COLS - 1))
+	seg 2 "│" 1
+	end_line
+}
+
+# Bottom rule. $3 is the conntrack count/limit, for example 128/16k.
+footer_row() {
+	local rx=$1
+	local tx=$2
+	local conn=$3
+	local mark
+	begin_line
+	seg 2 "╰" 1
+	seg 36 "rx"
+	seg '1;36' " $rx"
+	seg 33 " tx"
+	seg '1;33' " $tx"
+	if [ -n "$conn" ]; then
+		mark=" con $conn"
+		if [ $((COL + ${#mark} + 1)) -le "$COLS" ]; then
+			gap_to $((COLS - 1 - ${#mark}))
+			seg 37 " con"
+			seg 36 " $conn"
+		fi
+	fi
+	gap_to $((COLS - 1))
+	seg 2 "╯" 1
+	end_line
+}
+
+# Percent busy since the previous sample. The first call waits one second
+# so a single frame still has a delta. Later calls use the refresh interval.
+cpu_percent() {
+	local cur pct
+	cur=$(awk '/^cpu / {
+		idle = $5 + $6
+		t = 0
+		for (i = 2; i <= NF; i++) t += $i
+		printf "%d %d", t, idle
+		exit
+	}' /proc/stat) || return 1
+	[ -n "$cur" ] || return 1
+	if [ -z "$CPU_PREV" ]; then
+		CPU_PREV=$cur
+		sleep 1
+		cur=$(awk '/^cpu / {
+			idle = $5 + $6
+			t = 0
+			for (i = 2; i <= NF; i++) t += $i
+			printf "%d %d", t, idle
+			exit
+		}' /proc/stat) || return 1
+	fi
+	pct=$(awk -v prev="$CPU_PREV" -v cur="$cur" 'BEGIN {
+		split(prev, p, " ")
+		split(cur, c, " ")
+		dt = c[1] - p[1]
+		di = c[2] - p[2]
+		if (dt <= 0) { print 0; exit }
+		printf "%d", (dt - di) * 100 / dt
+	}')
+	CPU_PREV=$cur
+	printf '%s' "$pct"
+}
+
+mem_percent() {
+	awk '
+		/MemTotal:/ { t = $2 }
+		/MemAvailable:/ { a = $2 }
+		/MemFree:/ { f = $2 }
+		END {
+			if (t == 0) exit 1
+			if (a == "") a = f
+			printf "%d", (t - a) * 100 / t
+		}
+	' /proc/meminfo
+}
+
+mem_size() {
+	awk '
+		/MemTotal:/ { t = $2 }
+		/MemAvailable:/ { a = $2 }
+		/MemFree:/ { f = $2 }
+		END {
+			if (t == 0) exit 1
+			if (a == "") a = f
+			printf "%d/%dM", (t - a) / 1024, t / 1024
+		}
+	' /proc/meminfo
+}
+
+disk_stat() {
+	df -P / 2>/dev/null | awk 'NR == 2 {
+		gsub(/%/, "", $5)
+		if ($5 !~ /^[0-9]+$/) exit 1
+		u = int($3 / 1024)
+		t = int($2 / 1024)
+		if (t >= 10240) printf "%s %d/%dG", $5, int($3 / 1048576), int($2 / 1048576)
+		else printf "%s %d/%dM", $5, u, t
+	}'
+}
+
+# RX_SHOW and TX_SHOW are bytes/s since the previous sample, or "--".
+update_rates() {
+	local dev=$1
+	local now rx tx dt
+	RX_SHOW=--
+	TX_SHOW=--
+	[ -n "$dev" ] || return 0
+	[ -r "/sys/class/net/$dev/statistics/rx_bytes" ] || return 0
+	now=$(date +%s)
+	rx=$(cat "/sys/class/net/$dev/statistics/rx_bytes")
+	tx=$(cat "/sys/class/net/$dev/statistics/tx_bytes")
+	if [ -n "$RATE_TS" ] && [ "$RATE_DEV" = "$dev" ]; then
+		dt=$((now - RATE_TS))
+		if [ "$dt" -gt 0 ]; then
+			RX_SHOW=$(awk -v a="$rx" -v b="$RATE_RX" -v d="$dt" 'BEGIN {
+				bps = (a - b) / d
+				if (bps < 0) bps = 0
+				if (bps < 1000) printf "%dB", bps
+				else if (bps < 1000000) printf "%dk", int(bps / 1000)
+				else if (bps < 10000000) printf "%.1fM", bps / 1000000
+				else printf "%dM", int(bps / 1000000)
+			}')
+			TX_SHOW=$(awk -v a="$tx" -v b="$RATE_TX" -v d="$dt" 'BEGIN {
+				bps = (a - b) / d
+				if (bps < 0) bps = 0
+				if (bps < 1000) printf "%dB", bps
+				else if (bps < 1000000) printf "%dk", int(bps / 1000)
+				else if (bps < 10000000) printf "%.1fM", bps / 1000000
+				else printf "%dM", int(bps / 1000000)
+			}')
+		fi
+	fi
+	RATE_DEV=$dev
+	RATE_RX=$rx
+	RATE_TX=$tx
+	RATE_TS=$now
+}
+
+ct_text() {
+	local c m
+	c=$(cat /proc/sys/net/netfilter/nf_conntrack_count 2>/dev/null) || return 1
+	m=$(cat /proc/sys/net/netfilter/nf_conntrack_max 2>/dev/null) || m=
+	if [ -n "$m" ]; then
+		awk -v c="$c" -v m="$m" 'BEGIN {
+			if (m + 0 >= 10000) printf "%d/%dk", c, int(m / 1000)
+			else printf "%d/%d", c, m
+		}'
+	else
+		printf '%s' "$c"
+	fi
+}
+
+temp_text() {
+	local z t
+	for z in /sys/class/thermal/thermal_zone*/temp; do
+		[ -r "$z" ] || continue
+		t=$(cat "$z") || continue
+		printf '%d' $((t / 1000))
+		return 0
+	done
+	return 1
+}
+
+find_panel() {
+	if [ -n "$PANEL_DEV" ] && [ -c "$PANEL_DEV" ]; then
+		printf '%s\n' "$PANEL_DEV"
+		return 0
+	fi
+	for dev in /dev/ttyACM*; do
+		[ -c "$dev" ] || continue
+		name=${dev#/dev/}
+		tty_sys=$(readlink -f "/sys/class/tty/$name/device" 2>/dev/null) || continue
+		usb=$(readlink -f "$tty_sys/.." 2>/dev/null) || continue
+		prod=$(cat "$usb/product" 2>/dev/null)
+		mfr=$(cat "$usb/manufacturer" 2>/dev/null)
+		ifc=$(cat "$tty_sys/interface" 2>/dev/null)
+		case "$prod $mfr $ifc" in
+		*"Serial Terminal"*|*"JC4832W535"*|*"Terminal CDC"*)
+			printf '%s\n' "$dev"
+			return 0
+			;;
+		esac
+	done
+	return 1
+}
+
+json_get() {
+	printf '%s\n' "$1" | jsonfilter -e "$2" 2>/dev/null
+}
+
+show_iface() {
+	name=$1
+	json=$(ifstatus "$name" 2>/dev/null) || return 1
+	up=$(json_get "$json" '@.up')
+	addr=$(json_get "$json" "@['ipv4-address'][0].address")
+	[ -n "$addr" ] || addr=$(json_get "$json" "@['ipv6-address'][0].address")
+	dev=$(json_get "$json" '@.l3_device')
+	[ -n "$dev" ] || dev=$(json_get "$json" '@.device')
+	case "$name" in
+	wan|wwan) [ -n "$dev" ] && RATE_IF=$dev ;;
+	esac
+	proto=$(json_get "$json" '@.proto')
+	case "$up" in
+	true)
+		colour=32
+		case "$name" in
+		wan|wan6|wwan) colour='1;92' ;;
+		esac
+		if [ -n "$addr" ]; then
+			iface_row "$colour" "$name" '1;37' "$addr" "$proto"
+		else
+			case "$name" in
+			wan|wan6|wwan|lan) iface_row "$colour" "$name" "$colour" UP "" ;;
+			*) return 1 ;;
+			esac
+		fi
+		;;
+	*)
+		# wan6 is often present and down on an IPv4-only uplink.
+		case "$name" in
+		wan|wwan|lan) iface_row '1;91' "$name" '1;91' DOWN "" ;;
+		*) return 1 ;;
+		esac
+		;;
+	esac
+	return 0
+}
+
+have_iface() {
+	printf '%s\n' "$all" | grep -qx "$1"
+}
+
+draw() {
+	board=$(ubus call system board 2>/dev/null) || board=
+	host=
+	ver=
+	if [ -n "$board" ]; then
+		host=$(json_get "$board" '@.hostname')
+		ver=$(json_get "$board" '@.release.version')
+	fi
+	[ -n "$host" ] || host=$(uname -n)
+
+	printf '\033[H' >&3 || return 1
+	header_row "$host" "$ver" "$(uptime_text)" || return 1
+
+	pct=$(cpu_percent) || pct=
+	if [ -n "$pct" ]; then
+		meter_row CPU "$pct" "" || return 1
+	else
+		kv_row 37 CPU 2 n/a || return 1
+	fi
+	pct=$(mem_percent) || pct=
+	size=$(mem_size) || size=
+	if [ -n "$pct" ]; then
+		meter_row MEM "$pct" "$size" || return 1
+	else
+		kv_row 37 MEM 2 n/a || return 1
+	fi
+	disk=$(disk_stat) || disk=
+	if [ -n "$disk" ]; then
+		meter_row DSK "${disk%% *}" "${disk#* }" || return 1
+	else
+		kv_row 37 DSK 2 n/a || return 1
+	fi
+
+	ncpu=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null)
+	[ -n "$ncpu" ] && [ "$ncpu" -gt 0 ] || ncpu=1
+	read a1 a5 a15 <<EOF
+$(awk '{ print $1, $2, $3 }' /proc/loadavg)
+EOF
+	c1=$(load_colour "$(awk -v v="$a1" 'BEGIN { printf "%d", v * 100 }')" "$ncpu")
+	c5=$(load_colour "$(awk -v v="$a5" 'BEGIN { printf "%d", v * 100 }')" "$ncpu")
+	c15=$(load_colour "$(awk -v v="$a15" 'BEGIN { printf "%d", v * 100 }')" "$ncpu")
+	load_row "$a1" "$a5" "$a15" "$c1" "$c5" "$c15" || return 1
+	rule_row || return 1
+
+	all=$(ubus list 'network.interface.*' 2>/dev/null | sed 's|^network\.interface\.||')
+	shown=" "
+	n=0
+	RATE_IF=
+	for name in wan wan6 wwan lan; do
+		[ "$n" -ge "$IFACE_MAX" ] && break
+		have_iface "$name" || continue
+		if show_iface "$name"; then
+			n=$((n + 1))
+			shown="$shown$name "
+		fi
+	done
+	while read -r name; do
+		[ "$n" -ge "$IFACE_MAX" ] && break
+		[ -n "$name" ] || continue
+		case "$shown" in
+		*" $name "*) continue ;;
+		esac
+		case "$name" in
+		loopback) continue ;;
+		esac
+		if show_iface "$name"; then
+			n=$((n + 1))
+			shown="$shown$name "
+		fi
+	done <<EOF
+$all
+EOF
+
+	if [ "$n" -lt "$IFACE_MAX" ]; then
+		temp=$(temp_text) || temp=
+		if [ -n "$temp" ]; then
+			tcol=92
+			[ "$temp" -ge 60 ] && tcol='1;33'
+			[ "$temp" -ge 80 ] && tcol='1;91'
+			kv_row 37 temp "$tcol" "${temp}C" || return 1
+			n=$((n + 1))
+		fi
+	fi
+	if [ "$n" -lt "$IFACE_MAX" ]; then
+		tasks=$(awk '{ print $4 }' /proc/loadavg)
+		kv_row 37 proc 36 "$tasks" || return 1
+		n=$((n + 1))
+	fi
+	while [ "$n" -lt "$IFACE_MAX" ]; do
+		empty_row || return 1
+		n=$((n + 1))
+	done
+
+	if [ -z "$RATE_IF" ]; then
+		RATE_IF=$(ip route show default 2>/dev/null | awk '{
+			for (i = 1; i <= NF; i++) if ($i == "dev") { print $(i + 1); exit }
+		}')
+	fi
+	update_rates "$RATE_IF"
+	footer_row "$RX_SHOW" "$TX_SHOW" "$(ct_text 2>/dev/null)" || return 1
+	printf '\033[0m\033[J' >&3 || return 1
+}
+
+if [ "$1" = "-n" ]; then
+	exec 3>&1
+	draw
+	exit 0
+fi
+
+while :; do
+	dev=$(find_panel) || {
+		sleep 2
+		continue
+	}
+	stty -F "$dev" raw -echo 2>/dev/null || true
+	exec 3<>"$dev" || {
+		sleep 2
+		continue
+	}
+	logger -t panel-status "status on $dev"
+	# Spleen 16x32. ESC P t3 ST, then erase the previous screen.
+	printf '\033Pt3\033\\\033[2J' >&3 || {
+		exec 3<&-
+		sleep 2
+		continue
+	}
+	while [ -c "$dev" ]; do
+		draw || break
+		sleep "$INTERVAL"
+	done
+	exec 3<&-
+	sleep 2
+done

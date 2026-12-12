@@ -8,6 +8,8 @@ at this board's AXS15231B panel.
 
 The ESP32-S3 USB-C socket enumerates as a CDC-ACM device. Bytes written to
 that device are drawn on the 320×480 panel, in landscape, 80×24 cells.
+The intended host is an OpenWrt unit: `openwrt/panel-status` is the boot
+script that paints that unit's status on the glass.
 
 ## See kernel messages
 
@@ -80,6 +82,56 @@ printf '\033Pt4\033\\' | sudo tee /dev/ttyACM0 >/dev/null
 printf '\033[1;91mALARM\033[0m\n' | sudo tee /dev/ttyACM0 >/dev/null
 printf '\033[1;92mOK\033[0m\n' | sudo tee /dev/ttyACM0 >/dev/null
 printf '\033Pt1\033\\' | sudo tee /dev/ttyACM0 >/dev/null
+```
+
+## OpenWrt status
+
+`openwrt/panel-status` is a `/bin/sh` loop for the router. At boot the
+procd service `openwrt/panel-status.init` starts it. The script waits
+until a CDC-ACM tty appears whose USB product, manufacturer, or interface
+string is this firmware (`ESP32-S3 Serial Terminal`, `JC4832W535`, or
+`ESP32-S3 Terminal CDC`). It then selects the Spleen 16×32 face and
+repaints every 10 seconds. That face is 30 columns by 9 rows on the
+480×312 grid. 32×64 is 15 columns, and `wan 203.0.113.10` is 16
+characters, so the address would lose its label. The nine rows are a
+framed screen, in the manner of htop and btop. The rules and the meter
+bars are box-drawing characters from the Spleen font (`─`, `━`, `│`,
+`╭`, `╰`).
+
+- top rule: hostname in bold white, release in cyan, uptime in bright cyan
+- CPU, memory, and the root filesystem. The label is white. The bar and
+  the percent use the Glances scale, drawn bright: green below 50, blue
+  from 50, magenta from 70, red from 90. Memory and disk sizes are cyan.
+  Load is `1m`, `5m`, and `15m`, each coloured on that scale at 0.7, 1,
+  and 5 times the CPU count
+- a horizontal split, then up to two interfaces. The name is green or
+  red, the address is white, and the protocol is dim. A spare row shows
+  the temperature or the process count
+- bottom rule: receive rate in cyan, transmit rate in yellow, and
+  `con`, which is the kernel conntrack table (tracked connections
+  against its limit, for example `128/16k`)
+
+The process keeps the tty open, so DTR stays asserted. Do not put getty
+on that device as well. From this tree, copy the two files to the router
+(`openwrt` below is that unit's SSH name):
+
+```sh
+scp openwrt/panel-status root@openwrt:/usr/sbin/panel-status
+scp openwrt/panel-status.init root@openwrt:/etc/init.d/panel-status
+ssh root@openwrt 'chmod 755 /usr/sbin/panel-status /etc/init.d/panel-status
+/etc/init.d/panel-status enable
+/etc/init.d/panel-status start'
+```
+
+`START=99` runs after the network service. `panel-status -n` prints one
+frame on stdout. `PANEL_DEV=/dev/ttyACM0` skips the USB string match when
+the tty number is already known.
+
+`openwrt/panel-status-demo` prints that 30×9 frame with example values
+and needs only `/bin/sh`. Send it to the panel from any Linux host:
+
+```sh
+sh openwrt/panel-status-demo | sudo tee /dev/ttyACM0 >/dev/null
 ```
 
 IDF logs do not go to this USB device. They go out UART0, GPIO 43 (TX) and
